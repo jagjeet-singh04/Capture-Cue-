@@ -1,0 +1,293 @@
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
+                            QTextEdit, QListWidget, QListWidgetItem, QSplitter,
+                            QFrame, QApplication, QSystemTrayIcon, QMenu, QAction)
+from PyQt5.QtCore import Qt, pyqtSignal, QPoint
+from PyQt5.QtGui import QFont, QPixmap, QTextCursor, QIcon
+from config import Config
+
+class OverlayWindow(QWidget):
+    """Transparent overlay window for displaying AI responses"""
+    
+    # Signals
+    close_requested = pyqtSignal()
+    history_item_selected = pyqtSignal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.init_ui()
+        self.is_visible = False
+        self.drag_position = QPoint()
+    
+    def init_ui(self):
+        """Initialize the user interface"""
+        # Window flags for always on top and transparency
+        self.setWindowFlags(
+            Qt.WindowStaysOnTopHint | 
+            Qt.FramelessWindowHint |
+            Qt.Tool
+        )
+        
+        # Set window opacity
+        self.setWindowOpacity(Config.OVERLAY_OPACITY)
+        
+        # Set window size
+        self.setGeometry(100, 100, Config.OVERLAY_WIDTH, Config.OVERLAY_HEIGHT)
+        
+        # Main layout
+        main_layout = QVBoxLayout()
+        main_layout.setContentsMargins(10, 10, 10, 10)
+        
+        # Title bar
+        title_bar = self.create_title_bar()
+        main_layout.addWidget(title_bar)
+        
+        # Splitter for main content and history
+        splitter = QSplitter(Qt.Horizontal)
+        
+        # Response display area
+        response_widget = self.create_response_area()
+        splitter.addWidget(response_widget)
+        
+        # History panel
+        history_widget = self.create_history_panel()
+        splitter.addWidget(history_widget)
+        
+        # Set splitter proportions
+        splitter.setStretchFactor(0, 7)
+        splitter.setStretchFactor(1, 3)
+        
+        main_layout.addWidget(splitter)
+        
+        # Control buttons
+        button_layout = self.create_button_layout()
+        main_layout.addLayout(button_layout)
+        
+        self.setLayout(main_layout)
+        
+        # Apply stylesheet
+        self.apply_styles()
+
+    def create_title_bar(self):
+        """Create custom title bar"""
+        title_widget = QWidget()
+        title_layout = QHBoxLayout()
+        title_layout.setContentsMargins(0, 0, 0, 5)
+        
+        # Title label
+        self.title_label = QLabel("🤖 Interview Helper")
+        self.title_label.setFont(QFont("Arial", 12, QFont.Bold))
+        title_layout.addWidget(self.title_label)
+        
+        title_layout.addStretch()
+        
+        # Minimize button
+        self.minimize_btn = QPushButton("−")
+        self.minimize_btn.setFixedSize(30, 30)
+        self.minimize_btn.clicked.connect(self.toggle_visibility)
+        title_layout.addWidget(self.minimize_btn)
+        
+        # Close button
+        self.close_btn = QPushButton("×")
+        self.close_btn.setFixedSize(30, 30)
+        self.close_btn.clicked.connect(self.close_requested.emit)
+        title_layout.addWidget(self.close_btn)
+        
+        title_widget.setLayout(title_layout)
+        return title_widget
+
+def create_response_area(self):
+    """Create the response display area"""
+    widget = QWidget()
+    layout = QVBoxLayout()
+    
+    # Label
+    label = QLabel("AI Response:")
+    label.setFont(QFont("Arial", 10, QFont.Bold))
+    layout.addWidget(label)
+    
+    # Text display
+    self.response_text = QTextEdit()
+    self.response_text.setReadOnly(True)
+    self.response_text.setFont(QFont("Consolas", 10))
+    layout.addWidget(self.response_text)
+    
+    widget.setLayout(layout)
+    return widget
+
+def create_history_panel(self):
+    """Create history panel"""
+    widget = QWidget()
+    layout = QVBoxLayout()
+    
+    # Label
+    label = QLabel("History (Last 10):")
+    label.setFont(QFont("Arial", 9, QFont.Bold))
+    layout.addWidget(label)
+    
+    # History list
+    self.history_list = QListWidget()
+    self.history_list.itemClicked.connect(self.on_history_item_clicked)
+    layout.addWidget(self.history_list)
+    
+    widget.setLayout(layout)
+    return widget
+
+def create_button_layout(self):
+    """Create button control layout"""
+    button_layout = QHBoxLayout()
+    
+    # Copy button
+    self.copy_btn = QPushButton("📋 Copy Response")
+    self.copy_btn.clicked.connect(self.copy_response)
+    button_layout.addWidget(self.copy_btn)
+    
+    # Clear button
+    self.clear_btn = QPushButton("🗑️ Clear")
+    self.clear_btn.clicked.connect(self.clear_response)
+    button_layout.addWidget(self.clear_btn)
+    
+    # Status label
+    self.status_label = QLabel("Ready")
+    self.status_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    button_layout.addWidget(self.status_label)
+    
+    return button_layout
+
+def apply_styles(self):
+    """Apply custom styles to the window"""
+    self.setStyleSheet("""
+        QWidget {
+            background-color: #2b2b2b;
+            color: #ffffff;
+            border-radius: 10px;
+        }
+        QPushButton {
+            background-color: #3d3d3d;
+            color: #ffffff;
+            border: 1px solid #555555;
+            border-radius: 5px;
+            padding: 5px 10px;
+            font-size: 10pt;
+        }
+        QPushButton:hover {
+            background-color: #4d4d4d;
+            border: 1px solid #777777;
+        }
+        QPushButton:pressed {
+            background-color: #2d2d2d;
+        }
+        QTextEdit {
+            background-color: #1e1e1e;
+            color: #d4d4d4;
+            border: 1px solid #3d3d3d;
+            border-radius: 5px;
+            padding: 5px;
+            font-family: 'Consolas', 'Courier New', monospace;
+        }
+        QListWidget {
+            background-color: #1e1e1e;
+            color: #d4d4d4;
+            border: 1px solid #3d3d3d;
+            border-radius: 5px;
+        }
+        QListWidget::item:selected {
+            background-color: #007acc;
+        }
+        QLabel {
+            color: #ffffff;
+        }
+    """)
+
+def set_response(self, text):
+    """Set the response text"""
+    self.response_text.setPlainText(text)
+    self.response_text.moveCursor(QTextCursor.Start)
+
+def append_response(self, text):
+    """Append text to response"""
+    self.response_text.append(text)
+
+def clear_response(self):
+    """Clear the response text"""
+    self.response_text.clear()
+    self.status_label.setText("Cleared")
+
+def copy_response(self):
+    """Copy response to clipboard"""
+    text = self.response_text.toPlainText()
+    if text:
+        clipboard = QApplication.clipboard()
+        clipboard.setText(text)
+        self.status_label.setText("Copied to clipboard!")
+
+def update_history(self, history_entries):
+    """Update history list"""
+    self.history_list.clear()
+    for i, entry in enumerate(history_entries):
+        timestamp = entry.get('timestamp', 'Unknown')
+        preview = entry.get('preview', 'No preview')
+        self.history_list.addItem(f"{timestamp[:16]}: {preview[:30]}...")
+
+def on_history_item_clicked(self, item):
+    """Handle history item click"""
+    index = self.history_list.row(item)
+    self.history_item_selected.emit(index)
+
+def set_status(self, status):
+    """Set status label text"""
+    self.status_label.setText(status)
+
+def toggle_visibility(self):
+    """Toggle window visibility"""
+    if self.isVisible():
+        self.hide()
+        self.is_visible = False
+    else:
+        self.show()
+        self.is_visible = True
+
+# Mouse events for dragging
+def mousePressEvent(self, event):
+    """Handle mouse press for dragging"""
+    if event.button() == Qt.LeftButton:
+        self.drag_position = event.globalPos() - self.frameGeometry().topLeft()
+        event.accept()
+
+def mouseMoveEvent(self, event):
+    """Handle mouse move for dragging"""
+    if event.buttons() == Qt.LeftButton:
+        self.move(event.globalPos() - self.drag_position)
+        event.accept()
+toggle_overlay = pyqtSignal()
+capture_screen = pyqtSignal()
+quit_app = pyqtSignal()
+
+def __init__(self, icon, parent=None):
+    super().__init__(icon, parent)
+    self.init_menu()
+    self.activated.connect(self.on_tray_icon_activated)
+
+def init_menu(self):
+    """Initialize tray icon menu"""
+    menu = QMenu()
+    
+    # Show/Hide action
+    toggle_action = menu.addAction("Show/Hide Overlay")
+    toggle_action.triggered.connect(self.toggle_overlay.emit)
+    
+    # Capture action
+    capture_action = menu.addAction("Capture Screen (Ctrl+Shift+C)")
+    capture_action.triggered.connect(self.capture_screen.emit)
+    
+    menu.addSeparator()
+    
+    # Quit action
+    quit_action = menu.addAction("Quit")
+    quit_action.triggered.connect(self.quit_app.emit)
+    
+    self.setContextMenu(menu)
+
+def on_tray_icon_activated(self, reason):
+    """Handle tray icon activation"""
+    if reason == QSystemTrayIcon.Trigger:
+        self.toggle_overlay.emit()

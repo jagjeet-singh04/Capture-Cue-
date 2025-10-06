@@ -1,0 +1,282 @@
+import sys
+import warnings
+# Suppress PyQt5 SIP deprecation warning
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=".*sip.*")
+
+from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt5.QtCore import QThread, pyqtSignal, Qt, QObject
+from PyQt5.QtGui import QIcon
+from pynput import keyboard
+from datetime import datetime
+import traceback
+import os
+from config import Config
+from screen_capture import ScreenCapture
+from ai_handler import AIHandler
+from overlay_ui import OverlayWindow, SystemTrayIcon
+from history_manager import HistoryManager
+
+
+class CaptureThread(QThread):
+    """Thread for handling screen capture and AI processing"""
+
+    capture_complete = pyqtSignal(str, str, str)  # AI response, image_path, timestamp
+    error_occurred = pyqtSignal(str)
+
+    def __init__(self, screen_capture, ai_handler, parent=None):
+        super().__init__(parent)
+        self.screen_capture = screen_capture
+        self.ai_handler = ai_handler
+
+    def run(self):
+        try:
+            # Capture screen
+            image = self.screen_capture.capture_screen()
+            if image is None:
+                self.error_occurred.emit("Failed to capture screen")
+                return
+
+            # Convert to bytes
+            image_bytes = self.screen_capture.image_to_bytes(image)
+            if image_bytes is None:
+                self.error_occurred.emit("Failed to process image")
+                return
+
+            # Prepare file path
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            image_path = f"captures/capture_{timestamp}.png"
+
+            # Send to AI (this is the main work)
+            response = self.ai_handler.analyze_image(image_bytes)
+
+            # Emit success with all data
+            self.capture_complete.emit(response, image_path, timestamp)
+
+        except Exception as e:
+            error_msg = f"Error in capture thread: {str(e)}\n{traceback.format_exc()}"
+            print(error_msg)
+            self.error_occurred.emit(error_msg)
+
+
+class InterviewHelperApp:
+    """Main application class"""
+    
+    def __init__(self):
+        self.app = QApplication(sys.argv)
+        self.app.setQuitOnLastWindowClosed(False)
+        
+        # Validate configuration
+        try:
+            Config.validate()
+        except ValueError as e:
+            QMessageBox.critical(None, "Configuration Error", str(e))
+            sys.exit(1)
+        
+        # Initialize components
+        self.screen_capture = ScreenCapture()
+        self.ai_handler = AIHandler()
+        self.history_manager = HistoryManager()
+        
+        # Initialize UI
+        self.overlay = OverlayWindow()
+        self.overlay.close_requested.connect(self.quit_application)
+        self.overlay.history_item_selected.connect(self.on_history_selected)
+        
+        # Bridge for cross-thread safe hotkeys
+        self.bridge = SignalBridge()
+        self.bridge.capture_requested.connect(self.capture_and_analyze)
+        self.bridge.toggle_requested.connect(self.toggle_overlay)
+        
+        # System tray icon
+        self.tray_icon = SystemTrayIcon(QIcon("icon.ico"))
+        self.tray_icon.toggle_overlay.connect(self.toggle_overlay)
+        self.tray_icon.capture_screen.connect(self.capture_and_analyze)
+        self.tray_icon.quit_app.connect(self.quit_application)
+        self.tray_icon.show()
+        
+        # Keyboard listener
+        self.setup_keyboard_listener()
+        
+        # Capture thread
+        self.capture_thread = None
+        
+        # Load history
+        self.update_history_display()
+        
+        print("Interview Helper started successfully!")
+        print(f"Press {Config.CAPTURE_SHORTCUT} to capture and analyze")
+        print(f"Press {Config.TOGGLE_OVERLAY_SHORTCUT} to toggle overlay")
+    
+    def setup_keyboard_listener(self):
+        """Setup global keyboard listener"""
+        self.hotkeys = keyboard.GlobalHotKeys({
+            Config.CAPTURE_SHORTCUT: lambda: self.bridge.capture_requested.emit(),
+            Config.TOGGLE_OVERLAY_SHORTCUT: lambda: self.bridge.toggle_requested.emit(),
+        })
+        self.hotkeys.start()
+    
+    def capture_and_analyze(self):
+        """Capture screen and send to AI for analysis"""
+        print("Capturing screen...")
+        
+        # Ensure captures directory exists
+        os.makedirs('captures', exist_ok=True)
+        
+        # We are now on the Qt main thread via SignalBridge
+        self._show_overlay_and_start_capture()
+    
+    def _show_overlay_and_start_capture(self):
+        """Show overlay and start capture - runs on main thread"""
+        if not self.overlay.isVisible():
+            self.overlay.show()
+        
+        self.overlay.set_status("Capturing...")
+        self.overlay.set_response("Processing... Please wait...")
+        
+        # Avoid starting another capture if one is already running
+        if self.capture_thread and self.capture_thread.isRunning():
+            print("Capture already in progress. Please wait...")
+            return
+
+        # Create capture thread and start it
+        self.capture_thread = CaptureThread(
+            self.screen_capture,
+            self.ai_handler
+        )
+        self.capture_thread.capture_complete.connect(self.on_capture_complete)
+        self.capture_thread.error_occurred.connect(self.on_capture_error)
+        self.capture_thread.finished.connect(self.cleanup_capture_thread)
+        self.capture_thread.start()
+
+    def cleanup_capture_thread(self):
+        """Cleanup capture thread resources"""
+        if self.capture_thread:
+            self.capture_thread.deleteLater()
+            self.capture_thread = None
+    def on_capture_complete(self, response, image_path, timestamp):
+        """Handle successful capture and analysis"""
+        print("Analysis complete!")
+        self._complete_capture_process(response, image_path, timestamp)
+
+    def _complete_capture_process(self, response, image_path, timestamp):
+        """Complete capture process on main thread - handles file I/O and UI updates"""
+        try:
+            # Save the capture file on main thread
+            self.screen_capture.save_capture(image_path)
+            
+            # Save to history on main thread
+            self.history_manager.add_entry(image_path, response)
+            
+            # Update UI
+            self.overlay.set_response(response)
+            self.overlay.set_status("Ready")
+            self.update_history_display()
+            
+        except Exception as e:
+            print(f"Error completing capture process: {e}")
+            self.overlay.set_response(f"Error saving results: {str(e)}")
+            self.overlay.set_status("Error")
+
+    def on_capture_error(self, error):
+        """Handle capture or analysis error"""
+        print(f"Error: {error}")
+        self._update_ui_after_error(error)
+
+    def _update_ui_after_error(self, error):
+        """Update UI after error - runs on main thread"""
+        self.overlay.set_response(f"Error occurred:\n{error}")
+        self.overlay.set_status("Error")
+
+    def toggle_overlay(self):
+        """Toggle overlay visibility"""
+        self.overlay.toggle_visibility()
+
+    def update_history_display(self):
+        """Update history in overlay"""
+        history = self.history_manager.get_history()
+        self.overlay.update_history(history)
+
+    def on_history_selected(self, index):
+        """Handle history item selection"""
+        entry = self.history_manager.get_entry(index)
+        if entry:
+            self.overlay.set_response(entry['response'])
+            self.overlay.set_status(f"Loaded from history: {entry['timestamp'][:16]}")
+
+    def quit_application(self):
+        """Quit the application"""
+        print("Quitting Interview Helper...")
+        self.hotkeys.stop()
+        self.tray_icon.hide()
+        self.app.quit()
+
+    def run(self):
+        """Run the application"""
+        return self.app.exec_()
+class SignalBridge(QObject):
+    """Bridges non-Qt threads (like pynput) to the Qt main thread using signals."""
+    capture_requested = pyqtSignal()
+    toggle_requested = pyqtSignal()
+
+    
+    # --- Application methods (returned to InterviewHelperApp) ---
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+
+
+def main():
+    """Main entry point"""
+    try:
+        app = InterviewHelperApp()
+        sys.exit(app.run())
+    except Exception as e:
+        print(f"Fatal error: {e}")
+        traceback.print_exc()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
