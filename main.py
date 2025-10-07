@@ -13,6 +13,7 @@ import os
 from config import Config
 from screen_capture import ScreenCapture
 from ai_handler import AIHandler
+from audio_handler import AudioHandler
 from overlay_ui import OverlayWindow, SystemTrayIcon
 from history_manager import HistoryManager
 
@@ -58,6 +59,43 @@ class CaptureThread(QThread):
             self.error_occurred.emit(error_msg)
 
 
+class AudioProcessingThread(QThread):
+    """Thread for processing recorded audio without blocking UI"""
+
+    processing_complete = pyqtSignal(str, str)  # transcript, analysis
+    partial_update = pyqtSignal(str)  # streaming chunks
+
+    def __init__(self, audio_handler, parent=None):
+        super().__init__(parent)
+        self.audio_handler = audio_handler
+
+    def run(self):
+        try:
+            # Stop recording and transcribe
+            transcript = self.audio_handler.stop_recording()
+            # Analyze transcript via AI with streaming for lower perceived latency
+            chunks = []
+            def on_chunk(delta: str):
+                chunks.append(delta)
+                try:
+                    self.partial_update.emit(delta)
+                except Exception:
+                    pass
+            # Prefer streaming path; fall back to non-streaming on error
+            analysis = ""
+            try:
+                analysis = self.audio_handler.ai_handler.stream_analyze_audio_text(transcript, on_chunk)
+                if not analysis:
+                    # If stream produced nothing, fall back
+                    analysis = self.audio_handler.analyze_audio_transcript(transcript)
+            except Exception:
+                analysis = self.audio_handler.analyze_audio_transcript(transcript)
+            # Emit results
+            self.processing_complete.emit(transcript or "", analysis or "")
+        except Exception as e:
+            self.processing_complete.emit("", f"Error in audio thread: {str(e)}")
+
+
 class InterviewHelperApp:
     """Main application class"""
     
@@ -95,6 +133,20 @@ class InterviewHelperApp:
         self.tray_icon.exclude_toggled.connect(self.on_exclude_from_share_toggled)
         self.tray_icon.show()
         
+        # Initialize audio handler and connect overlay hooks
+        self.audio_handler = AudioHandler(self.ai_handler)
+        self.overlay.start_listening = self.start_audio_capture
+        self.overlay.stop_listening = self.stop_audio_capture
+        self.audio_thread = None
+        # Debug: quick audio capture test (set DEBUG_AUDIO_CAPTURE=1 to enable)
+        try:
+            if os.getenv('DEBUG_AUDIO_CAPTURE') == '1':
+                print("Running quick audio capture test...")
+                result = self.audio_handler.test_audio_capture()
+                print(f"Quick audio test result: {result}")
+        except Exception as e:
+            print(f"Quick audio test failed: {e}")
+        
         # Keyboard listener
         self.setup_keyboard_listener()
         
@@ -108,6 +160,53 @@ class InterviewHelperApp:
         print("Interview Helper started successfully!")
         print(f"Press {Config.CAPTURE_SHORTCUT} to capture and analyze")
         print(f"Press {Config.TOGGLE_OVERLAY_SHORTCUT} to toggle overlay")
+
+    # --- Audio integration ---
+    def start_audio_capture(self):
+        """Start audio recording"""
+        print("Starting audio recording...")
+        self.overlay.set_status("Recording audio...")
+        self.overlay.set_response("Listening to interview conversation...")
+
+        success = self.audio_handler.start_recording()
+        if not success:
+            self.overlay.set_status("Audio recording failed")
+            # Reset listen toggle state if start failed
+            try:
+                self.overlay.listen_btn.setChecked(False)
+                self.overlay.listen_btn.setText("🎤 Listen")
+                self.overlay.listen_btn.setStyleSheet("")
+            except Exception:
+                pass
+
+    def stop_audio_capture(self):
+        """Stop audio recording and process"""
+        print("Stopping audio recording...")
+        self.overlay.set_status("Processing audio...")
+
+        # Process in background thread to avoid UI freeze
+        self.audio_thread = AudioProcessingThread(self.audio_handler)
+        self.audio_thread.partial_update.connect(lambda delta: self.overlay.append_response(delta))
+        self.audio_thread.processing_complete.connect(self.on_audio_processed)
+        self.audio_thread.start()
+
+    def on_audio_processed(self, transcript, analysis):
+        """Handle completed audio processing"""
+        try:
+            # Save to history (store transcript preview as the "image_path" to reuse schema)
+            timestamp = datetime.now().isoformat()
+            self.history_manager.add_entry(f"Audio: {transcript[:50]}...", analysis, timestamp)
+
+            # Update UI
+            self.overlay.set_response(analysis)
+            self.overlay.set_status("Audio analysis complete")
+            self.update_history_display()
+
+        except Exception as e:
+            error_msg = f"Error processing audio: {str(e)}"
+            print(error_msg)
+            self.overlay.set_response(error_msg)
+            self.overlay.set_status("Error")
     
     def setup_keyboard_listener(self):
         """Setup global keyboard listener"""
@@ -226,6 +325,12 @@ class InterviewHelperApp:
     def quit_application(self):
         """Quit the application"""
         print("Quitting Interview Helper...")
+        # Clean up audio resources
+        try:
+            if hasattr(self, 'audio_handler') and self.audio_handler:
+                self.audio_handler.cleanup()
+        except Exception:
+            pass
         self.hotkeys.stop()
         self.tray_icon.hide()
         self.app.quit()

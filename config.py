@@ -1,4 +1,3 @@
-
 import os
 from dotenv import load_dotenv
 
@@ -7,13 +6,26 @@ load_dotenv()
 
 class Config:
     """Configuration settings for the Interview Helper application"""
+    # Utility: parse boolean envs early so it's available to fields below
+    @staticmethod
+    def _get_bool(name: str, default: bool) -> bool:
+        v = os.getenv(name)
+        if v is None:
+            return default
+        return v.strip().lower() in ("1", "true", "yes", "on")
     
     # Gemini API Configuration
     GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
-    GEMINI_MODEL = 'gemini-2.0-flash-exp'  # Using latest Gemini model
+    # Optional secondary key for automatic failover when the primary hits quota or errors
+    GEMINI_API_KEY_2 = os.getenv('GEMINI_API_KEY_2', os.getenv('gemini_api_key_2', ''))
+    # Allow overriding model from environment for speed/latency tuning
+    GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.0-flash-exp')
+    # Generation config
+    GEN_MAX_TOKENS = int(os.getenv('GEN_MAX_TOKENS', '512'))  # lower = faster
+    GEN_TEMPERATURE = float(os.getenv('GEN_TEMPERATURE', '0.4'))
+    GEN_TOP_P = float(os.getenv('GEN_TOP_P', '0.9'))
     
     # Shortcut Configuration (override with .env if desired)
-    # Use Ctrl+Alt+C by default to avoid browser DevTools (Ctrl+Shift+C) conflicts
     CAPTURE_SHORTCUT = os.getenv('CAPTURE_SHORTCUT', '<ctrl>+<alt>+c')
     TOGGLE_OVERLAY_SHORTCUT = os.getenv('TOGGLE_OVERLAY_SHORTCUT', '<ctrl>+<shift>+b')
     
@@ -38,23 +50,44 @@ Provide a clear, concise answer with:
 
 Keep the response focused and practical."""
     
+    # NEW: Audio prompt for interview questions
+    AUDIO_PROMPT = """You are an expert interview assistant. Analyze the transcribed audio from an interview conversation. 
+
+The audio may contain:
+- Interviewer questions
+- Technical interview problems
+- Behavioral questions
+- System design discussions
+- Coding problems explained verbally
+- Follow-up questions and clarifications
+
+Provide a comprehensive response that:
+1. Summarizes the key points discussed
+2. Provides optimal answers to technical questions
+3. Suggests improvements for behavioral responses
+4. Offers coding solutions with explanations
+5. Gives strategic advice for the interview process
+
+Focus on being helpful, professional, and actionable. Structure your response clearly for the interviewee."""
+
+    # Prefer concise responses for speed; set AI_BRIEF_MODE=false for longer answers
+    AI_BRIEF_MODE = _get_bool.__func__('AI_BRIEF_MODE', True)
+    
     # File paths
     HISTORY_FILE = 'interview_history.json'
     
     # Privacy: hide overlay window from screen sharing/capture (Windows 10 2004+)
     # Set via env HIDE_FROM_SCREEN_SHARE=true/false
-    @staticmethod
-    def _get_bool(name: str, default: bool) -> bool:
-        v = os.getenv(name)
-        if v is None:
-            return default
-        return v.strip().lower() in ("1", "true", "yes", "on")
 
     EXCLUDE_FROM_SCREEN_SHARE = _get_bool.__func__('HIDE_FROM_SCREEN_SHARE', True)
+
+    # Audio configuration
+    DEFAULT_AUDIO_SOURCE = os.getenv('AUDIO_SOURCE', 'speaker').strip().lower()  # 'speaker' or 'mic'
+    ALLOW_AUDIO_SOURCE_SWITCH = _get_bool.__func__('ALLOW_AUDIO_SOURCE_SWITCH', True)
     
     @classmethod
     def validate(cls):
         """Validate configuration"""
-        if not cls.GEMINI_API_KEY:
-            raise ValueError("GEMINI_API_KEY not found. Please set it in .env file")
+        if not (cls.GEMINI_API_KEY or cls.GEMINI_API_KEY_2):
+            raise ValueError("No Gemini API key found. Please set GEMINI_API_KEY or GEMINI_API_KEY_2 in .env")
         return True

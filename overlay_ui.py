@@ -1,9 +1,10 @@
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
                             QTextEdit, QListWidget, QListWidgetItem, QSplitter,
-                            QFrame, QApplication, QSystemTrayIcon, QMenu, QAction)
+                            QFrame, QApplication, QSystemTrayIcon, QMenu, QAction, QComboBox)
 from PyQt5.QtCore import Qt, pyqtSignal, QPoint
 from PyQt5.QtGui import QFont, QPixmap, QTextCursor, QIcon
 from config import Config
+from audio_handler import AudioHandler
 
 class OverlayWindow(QWidget):
     """Transparent overlay window for displaying AI responses"""
@@ -11,9 +12,12 @@ class OverlayWindow(QWidget):
     # Signals
     close_requested = pyqtSignal()
     history_item_selected = pyqtSignal(int)
+    audio_update = pyqtSignal(str, str)  # (update_type, message)
 
     def __init__(self):
         super().__init__()
+        self.audio_handler = AudioHandler()
+        self.audio_update.connect(self.on_audio_update)
         self.init_ui()
         self.is_visible = False
         self.drag_position = QPoint()
@@ -114,6 +118,9 @@ class OverlayWindow(QWidget):
         self.response_text = QTextEdit()
         self.response_text.setReadOnly(True)
         self.response_text.setFont(QFont("Consolas", 10))
+        # Force arrow cursor (avoid I-beam) when hovering over the response area
+        self.response_text.setCursor(Qt.ArrowCursor)
+        self.response_text.viewport().setCursor(Qt.ArrowCursor)
         layout.addWidget(self.response_text)
         
         widget.setLayout(layout)
@@ -146,6 +153,24 @@ class OverlayWindow(QWidget):
         self.copy_btn.clicked.connect(self.copy_response)
         button_layout.addWidget(self.copy_btn)
         
+        # Source selector (Mic / Speaker)
+        self.source_combo = QComboBox()
+        self.source_combo.addItem("Speaker", userData="speaker")
+        self.source_combo.addItem("Mic", userData="mic")
+        # Set default from config
+        default_source = 'speaker' if Config.DEFAULT_AUDIO_SOURCE not in ('speaker','mic') else Config.DEFAULT_AUDIO_SOURCE
+        self.source_combo.setCurrentIndex(0 if default_source == 'speaker' else 1)
+        if not Config.ALLOW_AUDIO_SOURCE_SWITCH:
+            self.source_combo.setEnabled(False)
+        button_layout.addWidget(QLabel("Source:"))
+        button_layout.addWidget(self.source_combo)
+        
+        # NEW: Listen button
+        self.listen_btn = QPushButton("🎤 Listen")
+        self.listen_btn.setCheckable(True)
+        self.listen_btn.clicked.connect(self.toggle_listen)
+        button_layout.addWidget(self.listen_btn)
+        
         # Clear button
         self.clear_btn = QPushButton("🗑️ Clear")
         self.clear_btn.clicked.connect(self.clear_response)
@@ -157,6 +182,48 @@ class OverlayWindow(QWidget):
         button_layout.addWidget(self.status_label)
         
         return button_layout
+
+    def toggle_listen(self, checked):
+        """Toggle audio recording on/off"""
+        if checked:
+            self.listen_btn.setText("🔴 Recording...")
+            self.listen_btn.setStyleSheet("QPushButton { background-color: #ff4444; }")
+            try:
+                self.start_listening()
+            except Exception as e:
+                # Reset UI if start failed
+                self.listen_btn.setChecked(False)
+                self.listen_btn.setText("🎤 Listen")
+                self.listen_btn.setStyleSheet("")
+                self.set_status(f"Audio start failed: {e}")
+        else:
+            self.listen_btn.setText("🎤 Listen")
+            self.listen_btn.setStyleSheet("")
+            try:
+                self.stop_listening()
+            except Exception as e:
+                self.set_status(f"Audio stop error: {e}")
+
+    def start_listening(self):
+        """Start audio recording - to be connected by main app"""
+        pass
+
+    def stop_listening(self):
+        """Stop audio recording - to be connected by main app"""
+        pass
+
+    def on_audio_update(self, update_type, message):
+        """Handle audio processing updates"""
+        if update_type == "status":
+            self.set_status(message)
+        elif update_type == "transcript":
+            self.append_response(f"\n🎤 Heard: {message}\n")
+        elif update_type == "response":
+            self.append_response(f"🤖 Response: {message}\n")
+        elif update_type == "error":
+            self.append_response(f"❌ Error: {message}\n")
+            # Keep listening unless user stops manually
+            self.set_status("Audio issue encountered, still listening…")
 
     def apply_styles(self):
         """Apply custom styles to the window"""
@@ -180,6 +247,9 @@ class OverlayWindow(QWidget):
             }
             QPushButton:pressed {
                 background-color: #2d2d2d;
+            }
+            QPushButton:checked {
+                background-color: #ff4444;
             }
             QTextEdit {
                 background-color: #1e1e1e;

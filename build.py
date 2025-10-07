@@ -15,15 +15,16 @@ def _onerror(func, path, exc_info):
     except Exception:
         pass
 
-def _try_kill_running_exe(exe_name="InterviewHelper.exe"):
-    """Attempt to terminate a running executable by name (Windows)."""
-    try:
-        # Query tasks and attempt to terminate if present
-        subprocess.run([
-            "taskkill", "/IM", exe_name, "/F"
-        ], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
+def _try_kill_running_exe_names(base_name: str, max_suffix: int = 10):
+    """Attempt to terminate running executables by common names (base and -N variants)."""
+    names = [f"{base_name}.exe"] + [f"{base_name}-{i}.exe" for i in range(2, max_suffix + 1)]
+    for n in names:
+        try:
+            subprocess.run([
+                "taskkill", "/IM", n, "/F"
+            ], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
 
 def _rmdir_force(path, retries=3, delay=0.8):
     """Remove a directory tree with retries, trying to kill running EXE if locked."""
@@ -34,7 +35,7 @@ def _rmdir_force(path, retries=3, delay=0.8):
             shutil.rmtree(path, onerror=_onerror)
             return
         except PermissionError:
-            _try_kill_running_exe()
+            _try_kill_running_exe_names(APP_NAME)
             time.sleep(delay)
         except Exception:
             time.sleep(delay)
@@ -57,14 +58,21 @@ args = [
     '--hidden-import=PIL',
     '--hidden-import=pynput',
     '--hidden-import=PyQt5',
+    '--hidden-import=speech_recognition',
+    '--hidden-import=pydub',
+    '--hidden-import=pyaudio',
+    '--hidden-import=numpy',
+    '--collect-submodules=numpy',
+    '--collect-data=numpy',
+    '--collect-binaries=numpy',
     '--clean',
     '--noconfirm',
 ]
 
 print("Building executable...")
 
-# Preemptively ensure no running EXE before build
-_try_kill_running_exe()
+# Preemptively ensure no running EXE before build (base and -N variants)
+_try_kill_running_exe_names(APP_NAME)
 
 def _safe_run_pyinstaller(max_retries=1, wait=1.5):
     for attempt in range(max_retries + 1):
@@ -74,7 +82,7 @@ def _safe_run_pyinstaller(max_retries=1, wait=1.5):
         except PermissionError:
             if attempt < max_retries:
                 print("PermissionError while writing EXE. Retrying after terminating running processes...")
-                _try_kill_running_exe()
+                _try_kill_running_exe_names(APP_NAME)
                 time.sleep(wait)
             else:
                 raise
@@ -90,7 +98,7 @@ def _rmfile_force(path, retries=3, delay=0.8):
             os.remove(path)
             return True
         except PermissionError:
-            _try_kill_running_exe()
+            _try_kill_running_exe_names(APP_NAME)
             time.sleep(delay)
         except Exception:
             time.sleep(delay)
