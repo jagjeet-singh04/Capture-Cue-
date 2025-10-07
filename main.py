@@ -92,6 +92,7 @@ class InterviewHelperApp:
         self.tray_icon.toggle_overlay.connect(self.toggle_overlay)
         self.tray_icon.capture_screen.connect(self.capture_and_analyze)
         self.tray_icon.quit_app.connect(self.quit_application)
+        self.tray_icon.exclude_toggled.connect(self.on_exclude_from_share_toggled)
         self.tray_icon.show()
         
         # Keyboard listener
@@ -99,6 +100,7 @@ class InterviewHelperApp:
         
         # Capture thread
         self.capture_thread = None
+        self._overlay_prev_visible = False
         
         # Load history
         self.update_history_display()
@@ -127,9 +129,12 @@ class InterviewHelperApp:
     
     def _show_overlay_and_start_capture(self):
         """Show overlay and start capture - runs on main thread"""
-        if not self.overlay.isVisible():
-            self.overlay.show()
-        
+        # Temporarily hide overlay to avoid self-capture regardless of OS
+        was_visible = self.overlay.isVisible()
+        self._overlay_prev_visible = was_visible
+        if was_visible:
+            self.overlay.hide()
+        # Update status text even if hidden
         self.overlay.set_status("Capturing...")
         self.overlay.set_response("Processing... Please wait...")
         
@@ -147,6 +152,8 @@ class InterviewHelperApp:
         self.capture_thread.error_occurred.connect(self.on_capture_error)
         self.capture_thread.finished.connect(self.cleanup_capture_thread)
         self.capture_thread.start()
+        
+        # Do NOT restore visibility here; wait for capture to complete to avoid self-capture
 
     def cleanup_capture_thread(self):
         """Cleanup capture thread resources"""
@@ -181,6 +188,7 @@ class InterviewHelperApp:
         """Handle capture or analysis error"""
         print(f"Error: {error}")
         self._update_ui_after_error(error)
+        self._restore_overlay_visibility_if_needed()
 
     def _update_ui_after_error(self, error):
         """Update UI after error - runs on main thread"""
@@ -202,6 +210,18 @@ class InterviewHelperApp:
         if entry:
             self.overlay.set_response(entry['response'])
             self.overlay.set_status(f"Loaded from history: {entry['timestamp'][:16]}")
+
+    def on_exclude_from_share_toggled(self, enabled: bool):
+        """Apply Windows display affinity to hide overlay from screen sharing/capture."""
+        try:
+            self.overlay.set_exclude_from_capture(enabled)
+        except Exception as e:
+            print(f"Exclude-from-capture toggle not supported: {e}")
+
+    def _restore_overlay_visibility_if_needed(self):
+        if self._overlay_prev_visible:
+            self.overlay.show()
+        self._overlay_prev_visible = False
 
     def quit_application(self):
         """Quit the application"""

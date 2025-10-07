@@ -10,6 +10,7 @@ __pycache__/
 env/
 venv/
 ENV/
+.venv/
 *.egg-info/
 *.egg
 build/
@@ -53,3 +54,7 @@ env/.env
 
 # Windows
 Thumbs.db
+
+# Project artifacts
+captures/
+interview_history.json

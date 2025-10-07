@@ -41,6 +41,17 @@ Keep the response focused and practical."""
     # File paths
     HISTORY_FILE = 'interview_history.json'
     
+    # Privacy: hide overlay window from screen sharing/capture (Windows 10 2004+)
+    # Set via env HIDE_FROM_SCREEN_SHARE=true/false
+    @staticmethod
+    def _get_bool(name: str, default: bool) -> bool:
+        v = os.getenv(name)
+        if v is None:
+            return default
+        return v.strip().lower() in ("1", "true", "yes", "on")
+
+    EXCLUDE_FROM_SCREEN_SHARE = _get_bool.__func__('HIDE_FROM_SCREEN_SHARE', True)
+    
     @classmethod
     def validate(cls):
         """Validate configuration"""

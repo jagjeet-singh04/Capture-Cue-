@@ -17,6 +17,11 @@ class OverlayWindow(QWidget):
         self.init_ui()
         self.is_visible = False
         self.drag_position = QPoint()
+        # Try to hide from screen capture/sharing on Windows
+        try:
+            self._apply_exclude_from_capture(Config.EXCLUDE_FROM_SCREEN_SHARE)
+        except Exception:
+            pass
     
     def init_ui(self):
         """Initialize the user interface"""
@@ -245,6 +250,38 @@ class OverlayWindow(QWidget):
         else:
             self.show()
             self.is_visible = True
+            # Re-apply exclusion after show to ensure it sticks on some systems
+            try:
+                self._apply_exclude_from_capture(Config.EXCLUDE_FROM_SCREEN_SHARE)
+            except Exception:
+                pass
+
+    # --- Windows 'exclude from capture' support ---
+    def _apply_exclude_from_capture(self, enabled: bool):
+        """Use Win32 SetWindowDisplayAffinity to hide from screen capture/sharing (Windows 10 2004+)."""
+        # Only attempt on Windows
+        import platform
+        if platform.system() != 'Windows':
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            hwnd = self.winId().__int__()  # QWidget native handle
+            user32 = ctypes.windll.user32
+            SetWindowDisplayAffinity = user32.SetWindowDisplayAffinity
+            SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+            SetWindowDisplayAffinity.restype = wintypes.BOOL
+            WDA_NONE = 0x00000000
+            WDA_EXCLUDEFROMCAPTURE = 0x00000011  # Hide from capture & screen share
+            mode = WDA_EXCLUDEFROMCAPTURE if enabled else WDA_NONE
+            SetWindowDisplayAffinity(hwnd, mode)
+        except Exception:
+            # Silently ignore if not supported (older Windows/Remote Desktop scenarios)
+            pass
+
+    def set_exclude_from_capture(self, enabled: bool):
+        """Public method to toggle exclude from capture at runtime."""
+        self._apply_exclude_from_capture(enabled)
 
     # Mouse events for dragging
     def mousePressEvent(self, event):
@@ -267,6 +304,7 @@ class SystemTrayIcon(QSystemTrayIcon):
     toggle_overlay = pyqtSignal()
     capture_screen = pyqtSignal()
     quit_app = pyqtSignal()
+    exclude_toggled = pyqtSignal(bool)
 
     def __init__(self, icon, parent=None):
         super().__init__(icon, parent)
@@ -289,23 +327,30 @@ class SystemTrayIcon(QSystemTrayIcon):
     def init_menu(self):
         """Initialize tray icon menu"""
         menu = QMenu()
-        
+
         # Show/Hide action
         toggle_label = f"Show/Hide Overlay ({self._format_shortcut(Config.TOGGLE_OVERLAY_SHORTCUT)})"
         toggle_action = menu.addAction(toggle_label)
         toggle_action.triggered.connect(self.toggle_overlay.emit)
-        
+
         # Capture action
         capture_label = f"Capture Screen ({self._format_shortcut(Config.CAPTURE_SHORTCUT)})"
         capture_action = menu.addAction(capture_label)
         capture_action.triggered.connect(self.capture_screen.emit)
-        
+
         menu.addSeparator()
-        
+
+        # Privacy toggle (Windows only visual, no harm cross-platform)
+        self.exclude_action = QAction("Hide overlay in screen share (privacy)", self)
+        self.exclude_action.setCheckable(True)
+        self.exclude_action.setChecked(Config.EXCLUDE_FROM_SCREEN_SHARE)
+        self.exclude_action.toggled.connect(self.exclude_toggled.emit)
+        menu.addAction(self.exclude_action)
+
         # Quit action
         quit_action = menu.addAction("Quit")
         quit_action.triggered.connect(self.quit_app.emit)
-        
+
         self.setContextMenu(menu)
 
     def on_tray_icon_activated(self, reason):
