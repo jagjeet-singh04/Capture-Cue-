@@ -26,13 +26,21 @@ class Config:
     GEN_TOP_P = float(os.getenv('GEN_TOP_P', '0.9'))
     
     # Shortcut Configuration (override with .env if desired)
-    CAPTURE_SHORTCUT = os.getenv('CAPTURE_SHORTCUT', '<ctrl>+<alt>+c')
-    TOGGLE_OVERLAY_SHORTCUT = os.getenv('TOGGLE_OVERLAY_SHORTCUT', '<ctrl>+<shift>+b')
+    # New defaults:
+    # - Toggle/show overlay: Shift+Z+X
+    # - Capture/search:     Shift+Z+C
+    # - Toggle listen:      Shift+Z+L
+    CAPTURE_SHORTCUT = os.getenv('CAPTURE_SHORTCUT', '<shift>+z+c')
+    TOGGLE_OVERLAY_SHORTCUT = os.getenv('TOGGLE_OVERLAY_SHORTCUT', '<shift>+z+x')
+    LISTEN_SHORTCUT = os.getenv('LISTEN_SHORTCUT', '<shift>+z+l')
     
     # UI Configuration
-    OVERLAY_OPACITY = 0.85  # Semi-transparent overlay (0.0 to 1.0)
-    OVERLAY_WIDTH = 600
-    OVERLAY_HEIGHT = 400
+    OVERLAY_OPACITY = 0.80  # Semi-transparent overlay (0.0 to 1.0)
+    # Slightly larger default window size; can be overridden via env
+    OVERLAY_WIDTH = int(os.getenv('OVERLAY_WIDTH', '900'))
+    OVERLAY_HEIGHT = int(os.getenv('OVERLAY_HEIGHT', '600'))
+    # Percentage of overlay width given to the AI response panel (rest goes to history)
+    RESPONSE_PANEL_PERCENT = int(os.getenv('RESPONSE_PANEL_PERCENT', '80'))  # 80% left, 20% right
     HISTORY_LIMIT = 10  # Last 10 questions
     
     # Prompts for AI
@@ -72,6 +80,8 @@ Focus on being helpful, professional, and actionable. Structure your response cl
 
     # Prefer concise responses for speed; set AI_BRIEF_MODE=false for longer answers
     AI_BRIEF_MODE = _get_bool.__func__('AI_BRIEF_MODE', True)
+    # Enable/disable streaming responses (disable to avoid gRPC logs on some systems)
+    AI_STREAMING_ENABLED = _get_bool.__func__('AI_STREAMING_ENABLED', True)
     
     # File paths
     HISTORY_FILE = 'interview_history.json'
@@ -84,6 +94,12 @@ Focus on being helpful, professional, and actionable. Structure your response cl
     # Audio configuration
     DEFAULT_AUDIO_SOURCE = os.getenv('AUDIO_SOURCE', 'speaker').strip().lower()  # 'speaker' or 'mic'
     ALLOW_AUDIO_SOURCE_SWITCH = _get_bool.__func__('ALLOW_AUDIO_SOURCE_SWITCH', True)
+    # Speech recognition configuration
+    SPEECH_LANGUAGE = os.getenv('SPEECH_LANGUAGE', 'en-US')
+    # Save captured WAV to debug_captures/ for troubleshooting when true
+    DEBUG_SAVE_AUDIO = _get_bool.__func__('DEBUG_SAVE_AUDIO', False)
+    # Minimum RMS heuristic for speech; used to report likely silence/noise
+    MIN_SPEECH_RMS = float(os.getenv('MIN_SPEECH_RMS', '60'))
     
     @classmethod
     def validate(cls):

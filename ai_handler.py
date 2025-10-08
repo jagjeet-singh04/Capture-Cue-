@@ -1,3 +1,11 @@
+import os
+# Suppress noisy gRPC/abseil logs in non-GCP environments (set before import)
+os.environ.setdefault("GRPC_VERBOSITY", "NONE")       # NONE|ERROR|INFO
+os.environ.setdefault("GRPC_LOG_SEVERITY", "ERROR")
+os.environ.setdefault("GRPC_PYTHON_LOG_LEVEL", "FATAL")
+os.environ.setdefault("ABSL_MIN_LOG_LEVEL", "3")      # 0=INFO,1=WARNING,2=ERROR,3=FATAL
+os.environ.setdefault("GLOG_minloglevel", "3")        # 0=INFO,1=WARNING,2=ERROR,3=FATAL
+
 import google.generativeai as genai
 from google.generativeai.types import HarmCategory, HarmBlockThreshold
 from config import Config

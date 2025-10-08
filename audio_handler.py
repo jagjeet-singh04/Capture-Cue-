@@ -17,18 +17,23 @@ class AudioHandler:
         self.audio = pyaudio.PyAudio()
         self.frames = []
         self.stream = None
+        self.current_source = 'speaker'  # 'speaker' or 'mic'
         
-    def start_recording(self):
-        """Start recording audio from speakers"""
+    def start_recording(self, source: str = 'speaker'):
+        """Start recording audio from the selected source ('speaker' or 'mic')."""
         if self.is_recording:
             return False
             
         try:
             self.is_recording = True
             self.frames = []
-            
-            # Configure audio recording from speakers (loopback)
-            dev_idx = self._get_speaker_device_index()
+            self.current_source = (source or 'speaker').strip().lower()
+
+            # Choose device based on source
+            if self.current_source == 'mic':
+                dev_idx = self._get_mic_device_index()
+            else:
+                dev_idx = self._get_speaker_device_index()
             try:
                 dev_info = self.audio.get_device_info_by_index(dev_idx)
             except Exception:
@@ -43,11 +48,15 @@ class AudioHandler:
             self._dev_idx = dev_idx
             self._rate = rate
             self._channels = channels
+            try:
+                self._dev_name = dev_info.get('name', str(dev_idx))
+            except Exception:
+                self._dev_name = str(dev_idx)
 
             # Try to open the stream with safe fallbacks
             stream = self._open_stream_safely(device_index=dev_idx, base_rate=rate, base_channels=channels)
-            if stream is None:
-                # Try WASAPI loopback on the default output as a fallback (Windows)
+            if stream is None and self.current_source != 'mic':
+                # For speaker capture only: try WASAPI loopback on the default output as a fallback (Windows)
                 stream = self._open_wasapi_loopback()
             if stream is None:
                 raise OSError("Unable to open audio input stream on the selected device.")
@@ -163,52 +172,109 @@ class AudioHandler:
             "and try matching the device sample rate (Control Panel > Sound > Recording > Device > Properties > Advanced)."
         )
         return None
+
+    def _get_mic_device_index(self):
+        """Find a microphone/input device index for direct mic recording."""
+        try:
+            print("Searching for microphone devices...")
+            count = self.audio.get_device_count()
+
+            # List all available input devices
+            input_devices = []
+            for i in range(count):
+                try:
+                    d = self.audio.get_device_info_by_index(i)
+                    max_in = int(d.get('maxInputChannels', 0))
+                    if max_in > 0:
+                        name = d.get('name', 'Unknown')
+                        input_devices.append((i, name, max_in))
+                        print(f"  Input Device {i}: {name} - Channels: {max_in}")
+                except Exception:
+                    continue
+
+            # Prefer devices that clearly indicate they're microphones (exclude generic aliases)
+            for i, name, channels in input_devices:
+                lower_name = name.lower()
+                if any(k in lower_name for k in ("sound mapper", "primary sound capture driver")):
+                    continue
+                if any(keyword in lower_name for keyword in [
+                    "microphone", "mic", "headset", "headphones", "array"
+                ]):
+                    print(f"Selected microphone: {name}")
+                    return i
+
+            # Second pass: allow generic input/line in if nothing better (still exclude generic aliases)
+            for i, name, channels in input_devices:
+                lower_name = name.lower()
+                if any(k in lower_name for k in ("sound mapper", "primary sound capture driver")):
+                    continue
+                if any(keyword in lower_name for keyword in ["input", "line in"]):
+                    print(f"Selected input device: {name}")
+                    return i
+
+            # Fallback: use first available input device
+            if input_devices:
+                i, name, channels = input_devices[0]
+                print(f"Using fallback input device: {name}")
+                return i
+
+            print("No input devices found!")
+            return 0
+        except Exception as e:
+            print(f"Mic device selection error: {e}")
+            return 0
     
     def _get_speaker_device_index(self):
         """Find the speaker/output device index for loopback recording"""
         try:
+            print("Searching for speaker capture devices...")
             count = self.audio.get_device_count()
-        except Exception as e:
-            print(f"PyAudio get_device_count failed: {e}")
+
+            # List all devices for debugging
+            for i in range(count):
+                try:
+                    device_info = self.audio.get_device_info_by_index(i)
+                    name = device_info.get('name', 'Unknown')
+                    max_in = int(device_info.get('maxInputChannels', 0))
+                    max_out = int(device_info.get('maxOutputChannels', 0))
+                    print(f"  Device {i}: {name} - In: {max_in}, Out: {max_out}")
+                except Exception as e:
+                    print(f"  Device {i}: Error reading - {e}")
+
+            # Look for stereo mix/loopback devices first
+            for i in range(count):
+                try:
+                    device_info = self.audio.get_device_info_by_index(i)
+                    name = device_info.get('name', '').lower()
+                    max_in = int(device_info.get('maxInputChannels', 0))
+                    if any(keyword in name for keyword in [
+                        "stereo mix", "loopback", "what u hear", "wave out", "speaker"
+                    ]):
+                        print(f"Selected speaker device: {device_info.get('name', 'Unknown')}")
+                        return i
+                except Exception:
+                    continue
+
+            # Fallback: try to find any device with input channels
+            for i in range(count):
+                try:
+                    device_info = self.audio.get_device_info_by_index(i)
+                    max_in = int(device_info.get('maxInputChannels', 0))
+                    if max_in > 0:
+                        name = device_info.get('name', 'Unknown')
+                        # Avoid devices that sound like microphones
+                        if not any(keyword in name.lower() for keyword in ["microphone", "mic", "headset"]):
+                            print(f"Selected fallback input device: {name}")
+                            return i
+                except Exception:
+                    continue
+
+            print("No suitable device found, using default")
             return 0
 
-        print("Available audio devices:")
-        selected_idx = None
-        alt_idx = None
-
-        for i in range(count):
-            try:
-                device_info = self.audio.get_device_info_by_index(i)
-            except Exception as e:
-                print(f"  Device {i}: <error reading info> ({e})")
-                continue
-
-            name = str(device_info.get('name', 'Unknown'))
-            max_in = int(device_info.get('maxInputChannels', 0) or 0)
-            lower = name.lower()
-            print(f"  Device {i}: {name} - Input Channels: {max_in}")
-
-            # Prefer explicit loopback/speaker capture devices
-            if any(key in lower for key in ("stereo mix", "loopback", "what u hear", "wave out", "pc speaker")):
-                print(f"Selected device: {name}")
-                return i
-
-            # Remember a reasonable alternative (input-capable, not labeled mic)
-            if max_in > 0 and ("microphone" not in lower and "mic" not in lower):
-                if alt_idx is None:
-                    alt_idx = i
-                    selected_idx = i
-
-        if selected_idx is not None:
-            try:
-                dinfo = self.audio.get_device_info_by_index(selected_idx)
-                print(f"Selected alternative device: {dinfo.get('name', selected_idx)}")
-            except Exception:
-                print(f"Selected alternative device index: {selected_idx}")
-            return selected_idx
-
-        print("No suitable device found, using default")
-        return 0  # Default device
+        except Exception as e:
+            print(f"Speaker device selection error: {e}")
+            return 0
 
     def _open_wasapi_loopback(self):
         """
@@ -341,11 +407,27 @@ class AudioHandler:
                     wf.setframerate(rate)
                     wf.writeframes(arr.tobytes())
 
+                # Optionally persist a copy for debugging
+                if getattr(Config, 'DEBUG_SAVE_AUDIO', False):
+                    import os, shutil
+                    os.makedirs('debug_captures', exist_ok=True)
+                    dbg_name = os.path.join('debug_captures', f"audio_{self.current_source}_{rate}.wav")
+                    try:
+                        shutil.copyfile(temp_file.name, dbg_name)
+                        print(f"Saved debug audio to {dbg_name}")
+                    except Exception as e:
+                        print(f"Failed to save debug audio: {e}")
+
                 # Convert speech to text with better error handling
                 recognizer = sr.Recognizer()
                 recognizer.energy_threshold = 300  # Adjust sensitivity
                 recognizer.dynamic_energy_threshold = True
                 recognizer.pause_threshold = 0.8
+
+                # Quick heuristic: if the waveform is very quiet, hint the user
+                rms = float(np.sqrt(np.mean((arr.astype(np.float32))**2))) if arr.size else 0.0
+                if rms < getattr(Config, 'MIN_SPEECH_RMS', 60.0):
+                    print(f"Low audio RMS detected: {rms:.2f}")
 
                 with sr.AudioFile(temp_file.name) as source:
                     # Adjust for ambient noise (helps thresholding on quiet clips)
@@ -356,11 +438,17 @@ class AudioHandler:
                     audio_data = recognizer.record(source)
 
                     try:
-                        text = recognizer.recognize_google(audio_data)
-                        print(f"Transcribed text: {text}")  # Debug print
+                        # Use language from config and request alternatives
+                        text = recognizer.recognize_google(
+                            audio_data,
+                            language=getattr(Config, 'SPEECH_LANGUAGE', 'en-US'),
+                            show_all=False
+                        )
+                        print(f"Transcribed text: {text}")
                         return text
                     except sr.UnknownValueError:
-                        return "Could not understand the audio. Please speak more clearly or check audio levels."
+                        hint = " Low audio level." if rms < getattr(Config, 'MIN_SPEECH_RMS', 60.0) else ""
+                        return "Could not understand the audio. Please speak more clearly or check audio levels." + hint
                     except sr.RequestError as e:
                         return f"Speech recognition error: {e}"
 
@@ -393,7 +481,11 @@ class AudioHandler:
             # Attempt a short open using the same safe logic as recording
             dev_idx = getattr(self, '_dev_idx', None)
             if dev_idx is None:
-                dev_idx = self._get_speaker_device_index()
+                # Respect current source preference if set
+                if getattr(self, 'current_source', 'speaker') == 'mic':
+                    dev_idx = self._get_mic_device_index()
+                else:
+                    dev_idx = self._get_speaker_device_index()
             try:
                 dev_info = self.audio.get_device_info_by_index(dev_idx)
             except Exception:
@@ -401,7 +493,7 @@ class AudioHandler:
             rate = int(dev_info.get('defaultSampleRate', 44100) or 44100)
 
             test_stream = self._open_stream_safely(device_index=dev_idx, base_rate=rate, base_channels=1)
-            if test_stream is None:
+            if test_stream is None and getattr(self, 'current_source', 'speaker') != 'mic':
                 test_stream = self._open_wasapi_loopback()
             if test_stream is None:
                 raise OSError("Could not open any stream for level check")

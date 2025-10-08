@@ -1,6 +1,6 @@
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
                             QTextEdit, QListWidget, QListWidgetItem, QSplitter,
-                            QFrame, QApplication, QSystemTrayIcon, QMenu, QAction, QComboBox)
+                            QFrame, QApplication, QSystemTrayIcon, QMenu, QAction, QComboBox, QSizePolicy)
 from PyQt5.QtCore import Qt, pyqtSignal, QPoint
 from PyQt5.QtGui import QFont, QPixmap, QTextCursor, QIcon
 from config import Config
@@ -61,15 +61,33 @@ class OverlayWindow(QWidget):
         history_widget = self.create_history_panel()
         splitter.addWidget(history_widget)
         
-        # Set splitter proportions
-        splitter.setStretchFactor(0, 7)
-        splitter.setStretchFactor(1, 3)
+        # Set splitter proportions based on config percentage
+        try:
+            left_pct = max(50, min(95, int(Config.RESPONSE_PANEL_PERCENT)))
+        except Exception:
+            left_pct = 80
+        right_pct = 100 - left_pct
+        # Initial sizes: scale by current overlay width
+        total_w = max(1, Config.OVERLAY_WIDTH)
+        left_w = int(total_w * (left_pct / 100.0))
+        right_w = max(120, int(total_w * (right_pct / 100.0)))
+        splitter.setSizes([left_w, right_w])
+        splitter.setStretchFactor(0, 10)
+        splitter.setStretchFactor(1, 1)
         
-        main_layout.addWidget(splitter)
+        # Give the splitter the stretch so it grows vertically more than the title and buttons
+        main_layout.addWidget(splitter, 1)
         
         # Control buttons
         button_layout = self.create_button_layout()
         main_layout.addLayout(button_layout)
+        # Explicit vertical stretch factors: title (0), splitter (1), buttons (0)
+        try:
+            main_layout.setStretch(0, 0)
+            main_layout.setStretch(1, 1)
+            main_layout.setStretch(2, 0)
+        except Exception:
+            pass
         
         self.setLayout(main_layout)
         
@@ -83,7 +101,7 @@ class OverlayWindow(QWidget):
         title_layout.setContentsMargins(0, 0, 0, 5)
         
         # Title label
-        self.title_label = QLabel("🤖 Interview Helper")
+        self.title_label = QLabel("")
         self.title_label.setFont(QFont("Arial", 12, QFont.Bold))
         title_layout.addWidget(self.title_label)
         
@@ -110,18 +128,26 @@ class OverlayWindow(QWidget):
         layout = QVBoxLayout()
         
         # Label
-        label = QLabel("AI Response:")
+        label = QLabel("")
         label.setFont(QFont("Arial", 10, QFont.Bold))
         layout.addWidget(label)
         
         # Text display
         self.response_text = QTextEdit()
+        # Make sure the response area expands to fill available space
+        self.response_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.response_text.setReadOnly(True)
         self.response_text.setFont(QFont("Consolas", 10))
         # Force arrow cursor (avoid I-beam) when hovering over the response area
         self.response_text.setCursor(Qt.ArrowCursor)
         self.response_text.viewport().setCursor(Qt.ArrowCursor)
         layout.addWidget(self.response_text)
+        # Make the text area take remaining vertical space within its panel
+        try:
+            layout.setStretch(0, 0)  # label
+            layout.setStretch(1, 1)  # text edit
+        except Exception:
+            pass
         
         widget.setLayout(layout)
         return widget
@@ -132,7 +158,7 @@ class OverlayWindow(QWidget):
         layout = QVBoxLayout()
         
         # Label
-        label = QLabel("History (Last 10):")
+        label = QLabel("")
         label.setFont(QFont("Arial", 9, QFont.Bold))
         layout.addWidget(label)
         
@@ -375,6 +401,7 @@ class SystemTrayIcon(QSystemTrayIcon):
     capture_screen = pyqtSignal()
     quit_app = pyqtSignal()
     exclude_toggled = pyqtSignal(bool)
+    listen_toggle = pyqtSignal()
 
     def __init__(self, icon, parent=None):
         super().__init__(icon, parent)
@@ -409,6 +436,11 @@ class SystemTrayIcon(QSystemTrayIcon):
         capture_action.triggered.connect(self.capture_screen.emit)
 
         menu.addSeparator()
+
+        # Listen toggle action (manual option)
+        listen_label = f"Listen on/off ({self._format_shortcut(getattr(Config, 'LISTEN_SHORTCUT', '<shift>+z+l'))})"
+        listen_action = menu.addAction(listen_label)
+        listen_action.triggered.connect(self.listen_toggle.emit)
 
         # Privacy toggle (Windows only visual, no harm cross-platform)
         self.exclude_action = QAction("Hide overlay in screen share (privacy)", self)

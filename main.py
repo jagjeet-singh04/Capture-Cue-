@@ -84,9 +84,12 @@ class AudioProcessingThread(QThread):
             # Prefer streaming path; fall back to non-streaming on error
             analysis = ""
             try:
-                analysis = self.audio_handler.ai_handler.stream_analyze_audio_text(transcript, on_chunk)
-                if not analysis:
-                    # If stream produced nothing, fall back
+                if Config.AI_STREAMING_ENABLED:
+                    analysis = self.audio_handler.ai_handler.stream_analyze_audio_text(transcript, on_chunk)
+                    if not analysis:
+                        # If stream produced nothing, fall back
+                        analysis = self.audio_handler.analyze_audio_transcript(transcript)
+                else:
                     analysis = self.audio_handler.analyze_audio_transcript(transcript)
             except Exception:
                 analysis = self.audio_handler.analyze_audio_transcript(transcript)
@@ -124,11 +127,13 @@ class InterviewHelperApp:
         self.bridge = SignalBridge()
         self.bridge.capture_requested.connect(self.capture_and_analyze)
         self.bridge.toggle_requested.connect(self.toggle_overlay)
+        self.bridge.listen_toggle_requested.connect(self.toggle_listening)
         
         # System tray icon
         self.tray_icon = SystemTrayIcon(QIcon("icon.ico"))
         self.tray_icon.toggle_overlay.connect(self.toggle_overlay)
         self.tray_icon.capture_screen.connect(self.capture_and_analyze)
+        self.tray_icon.listen_toggle.connect(self.toggle_listening)
         self.tray_icon.quit_app.connect(self.quit_application)
         self.tray_icon.exclude_toggled.connect(self.on_exclude_from_share_toggled)
         self.tray_icon.show()
@@ -163,12 +168,27 @@ class InterviewHelperApp:
 
     # --- Audio integration ---
     def start_audio_capture(self):
-        """Start audio recording"""
+        """Start audio recording using the selected source (speaker/mic)."""
         print("Starting audio recording...")
-        self.overlay.set_status("Recording audio...")
+        # Determine source from UI combo (defaults to config if missing)
+        try:
+            idx = self.overlay.source_combo.currentIndex()
+            src = self.overlay.source_combo.itemData(idx) or Config.DEFAULT_AUDIO_SOURCE
+        except Exception:
+            src = Config.DEFAULT_AUDIO_SOURCE
+
+        # UI hint: include selected device name if available
+        try:
+            dev_name = getattr(self.audio_handler, '_dev_name', None)
+        except Exception:
+            dev_name = None
+        if dev_name:
+            self.overlay.set_status(f"Recording from {src} ({dev_name})...")
+        else:
+            self.overlay.set_status(f"Recording from {src}...")
         self.overlay.set_response("Listening to interview conversation...")
 
-        success = self.audio_handler.start_recording()
+        success = self.audio_handler.start_recording(source=src)
         if not success:
             self.overlay.set_status("Audio recording failed")
             # Reset listen toggle state if start failed
@@ -209,12 +229,80 @@ class InterviewHelperApp:
             self.overlay.set_status("Error")
     
     def setup_keyboard_listener(self):
-        """Setup global keyboard listener"""
-        self.hotkeys = keyboard.GlobalHotKeys({
-            Config.CAPTURE_SHORTCUT: lambda: self.bridge.capture_requested.emit(),
-            Config.TOGGLE_OVERLAY_SHORTCUT: lambda: self.bridge.toggle_requested.emit(),
-        })
-        self.hotkeys.start()
+        """Setup global keyboard listener supporting combos with two letters.
+        Combos:
+          - Shift+Z+X : toggle overlay
+          - Shift+Z+C : capture/search
+        """
+        # Track currently pressed logical keys (strings): e.g., 'shift', 'z', 'x'
+        self._pressed_keys = set()
+        # Debounce so a combo fires once until one of its keys is released
+        self._fired_combos = set()  # values: 'toggle', 'capture'
+
+        # Define combos as frozensets of tokens
+        self._combo_toggle = frozenset(['shift', 'z', 'x'])
+        self._combo_capture = frozenset(['shift', 'z', 'c'])
+        self._combo_listen = frozenset(['shift', 'z', 'l'])
+
+        def key_to_token(key):
+            try:
+                # Character keys
+                if hasattr(key, 'char') and key.char is not None:
+                    ch = key.char.lower()
+                    if len(ch) == 1:
+                        return ch
+                    return None
+                # Special keys (shift variants)
+                if key in (keyboard.Key.shift, keyboard.Key.shift_l, keyboard.Key.shift_r):
+                    return 'shift'
+                return None
+            except Exception:
+                return None
+
+        def on_press(key):
+            tok = key_to_token(key)
+            if tok is None:
+                return
+            # Add and evaluate combos
+            if tok not in self._pressed_keys:
+                self._pressed_keys.add(tok)
+            self._evaluate_combos()
+
+        def on_release(key):
+            tok = key_to_token(key)
+            if tok is None:
+                return
+            if tok in self._pressed_keys:
+                self._pressed_keys.remove(tok)
+            # If any fired combo includes this released key, allow it to fire again next time
+            # We simply clear all fired flags when any involved key is released to simplify
+            self._fired_combos.clear()
+
+        self.listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+        self.listener.start()
+
+    def _evaluate_combos(self):
+        """Check current pressed keys and fire actions if combos are matched."""
+        pressed = self._pressed_keys
+        # Order: toggle first or capture first doesn't matter; both include 'shift'+'z'
+        if self._combo_toggle.issubset(pressed) and 'toggle' not in self._fired_combos:
+            self._fired_combos.add('toggle')
+            try:
+                self.bridge.toggle_requested.emit()
+            except Exception:
+                pass
+        if self._combo_capture.issubset(pressed) and 'capture' not in self._fired_combos:
+            self._fired_combos.add('capture')
+            try:
+                self.bridge.capture_requested.emit()
+            except Exception:
+                pass
+        if self._combo_listen.issubset(pressed) and 'listen' not in self._fired_combos:
+            self._fired_combos.add('listen')
+            try:
+                self.bridge.listen_toggle_requested.emit()
+            except Exception:
+                pass
     
     def capture_and_analyze(self):
         """Capture screen and send to AI for analysis"""
@@ -303,6 +391,16 @@ class InterviewHelperApp:
         history = self.history_manager.get_history()
         self.overlay.update_history(history)
 
+    def toggle_listening(self):
+        """Programmatically toggle the Listen button like a user click."""
+        try:
+            # Flip the check state and invoke the same slot hook
+            currently = self.overlay.listen_btn.isChecked()
+            self.overlay.listen_btn.setChecked(not currently)
+            self.overlay.toggle_listen(not currently)
+        except Exception as e:
+            print(f"Failed to toggle listening: {e}")
+
     def on_history_selected(self, index):
         """Handle history item selection"""
         entry = self.history_manager.get_entry(index)
@@ -331,7 +429,11 @@ class InterviewHelperApp:
                 self.audio_handler.cleanup()
         except Exception:
             pass
-        self.hotkeys.stop()
+        try:
+            if hasattr(self, 'listener') and self.listener:
+                self.listener.stop()
+        except Exception:
+            pass
         self.tray_icon.hide()
         self.app.quit()
 
@@ -342,6 +444,7 @@ class SignalBridge(QObject):
     """Bridges non-Qt threads (like pynput) to the Qt main thread using signals."""
     capture_requested = pyqtSignal()
     toggle_requested = pyqtSignal()
+    listen_toggle_requested = pyqtSignal()
 
     
     # --- Application methods (returned to InterviewHelperApp) ---
