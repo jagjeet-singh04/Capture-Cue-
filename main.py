@@ -10,6 +10,7 @@ from pynput import keyboard
 from datetime import datetime
 import traceback
 import os
+import time
 from config import Config
 from screen_capture import ScreenCapture
 from ai_handler import AIHandler
@@ -128,6 +129,12 @@ class InterviewHelperApp:
         self.bridge.capture_requested.connect(self.capture_and_analyze)
         self.bridge.toggle_requested.connect(self.toggle_overlay)
         self.bridge.listen_toggle_requested.connect(self.toggle_listening)
+        self.bridge.copy_requested.connect(self.on_copy_requested)
+        self.bridge.select_speaker_requested.connect(self.on_select_speaker)
+        self.bridge.select_mic_requested.connect(self.on_select_mic)
+        self.bridge.clear_requested.connect(self.on_clear_requested)
+        self.bridge.close_app_requested.connect(self.quit_application)
+        self.bridge.history_select_requested.connect(self.on_history_hotkey)
         
         # System tray icon
         self.tray_icon = SystemTrayIcon(QIcon("icon.ico"))
@@ -152,16 +159,22 @@ class InterviewHelperApp:
         except Exception as e:
             print(f"Quick audio test failed: {e}")
         
+        # Track listening state and audio source since UI buttons/selectors were removed
+        self._listening_active = False
+        self._current_source = Config.DEFAULT_AUDIO_SOURCE
+
         # Keyboard listener
         self.setup_keyboard_listener()
         
         # Capture thread
         self.capture_thread = None
         self._overlay_prev_visible = False
-        
+        # Explicit flag to pause tab counting during capture/processing
+        self._pause_tab_counting = False
+
         # Load history
         self.update_history_display()
-        
+
         print("Interview Helper started successfully!")
         print(f"Press {Config.CAPTURE_SHORTCUT} to capture and analyze")
         print(f"Press {Config.TOGGLE_OVERLAY_SHORTCUT} to toggle overlay")
@@ -170,12 +183,8 @@ class InterviewHelperApp:
     def start_audio_capture(self):
         """Start audio recording using the selected source (speaker/mic)."""
         print("Starting audio recording...")
-        # Determine source from UI combo (defaults to config if missing)
-        try:
-            idx = self.overlay.source_combo.currentIndex()
-            src = self.overlay.source_combo.itemData(idx) or Config.DEFAULT_AUDIO_SOURCE
-        except Exception:
-            src = Config.DEFAULT_AUDIO_SOURCE
+        # Determine source from internal state (UI selector removed)
+        src = getattr(self, '_current_source', Config.DEFAULT_AUDIO_SOURCE)
 
         # UI hint: include selected device name if available
         try:
@@ -192,12 +201,7 @@ class InterviewHelperApp:
         if not success:
             self.overlay.set_status("Audio recording failed")
             # Reset listen toggle state if start failed
-            try:
-                self.overlay.listen_btn.setChecked(False)
-                self.overlay.listen_btn.setText("🎤 Listen")
-                self.overlay.listen_btn.setStyleSheet("")
-            except Exception:
-                pass
+            self._listening_active = False
 
     def stop_audio_capture(self):
         """Stop audio recording and process"""
@@ -233,25 +237,101 @@ class InterviewHelperApp:
         Combos:
           - Shift+Z+X : toggle overlay
           - Shift+Z+C : capture/search
+                    - Shift+Z+L : listen on/off
+                    - Shift+Z+A : copy response
+                    - Shift+Z+S : select speaker
+                    - Shift+Z+M : select mic
+                    - Shift+Z+G : clear response
+                    - Shift+Z+T : close application
         """
         # Track currently pressed logical keys (strings): e.g., 'shift', 'z', 'x'
         self._pressed_keys = set()
         # Debounce so a combo fires once until one of its keys is released
-        self._fired_combos = set()  # values: 'toggle', 'capture'
+        self._fired_combos = set()  # values: 'toggle', 'capture', 'listen', 'copy', 'speaker', 'mic', 'clear', 'close'
 
         # Define combos as frozensets of tokens
         self._combo_toggle = frozenset(['shift', 'z', 'x'])
         self._combo_capture = frozenset(['shift', 'z', 'c'])
         self._combo_listen = frozenset(['shift', 'z', 'l'])
+        # Copy uses 'a' again; speaker stays 'r' to avoid conflicts
+        self._combo_copy = frozenset(['shift', 'z', 'a'])
+        self._combo_speaker = frozenset(['shift', 'z', 'r'])
+        self._combo_mic = frozenset(['shift', 'z', 'm'])
+        self._combo_clear = frozenset(['shift', 'z', 'g'])
+        self._combo_close = frozenset(['shift', 'z', 't'])
+        # Movement combos (use arrow keys to avoid clashes)
+        self._combo_move_up = frozenset(['shift', 'z', 'up'])
+        self._combo_move_down = frozenset(['shift', 'z', 'down'])
+        self._combo_move_left = frozenset(['shift', 'z', 'left'])
+        self._combo_move_right = frozenset(['shift', 'z', 'right'])
+        # View/size combos (keep only expand)
+        self._combo_expand = frozenset(['shift', 'z', 'f'])
+        # Line scroll combos
+        self._combo_scroll_up = frozenset(['shift', 'z', 'w'])
+        self._combo_scroll_down = frozenset(['shift', 'z', 's'])
+        # Digit combos for history 0..9
+        self._combo_digits = {str(d): d for d in range(10)}
 
         def key_to_token(key):
             try:
+                # Debug: raw key attributes
+                try:
+                    print(f"[hotkey] raw key: char={getattr(key, 'char', None)!r}, vk={getattr(key, 'vk', None)}")
+                except Exception:
+                    pass
+
+                # Map shifted symbols to digits (e.g., ')' -> '0', '!' -> '1')
+                symbol_to_digit = {
+                    ')': '0', '!': '1', '@': '2', '#': '3', '$': '4',
+                    '%': '5', '^': '6', '&': '7', '*': '8', '(': '9',
+                }
                 # Character keys
                 if hasattr(key, 'char') and key.char is not None:
-                    ch = key.char.lower()
+                    ch = key.char
+                    # Normalize alpha to lowercase
+                    if len(ch) == 1 and ch.isalpha():
+                        ch = ch.lower()
+                    # Translate shifted symbols to digits
+                    if ch in symbol_to_digit:
+                        return symbol_to_digit[ch]
                     if len(ch) == 1:
                         return ch
                     return None
+                # Virtual-Key code handling (top-row/numpad digits and A..Z)
+                if hasattr(key, 'vk') and key.vk is not None:
+                    try:
+                        vk = int(key.vk)
+                        # Top-row '0'..'9'
+                        if 48 <= vk <= 57:
+                            return str(vk - 48)
+                        # Numpad '0'..'9'
+                        if 96 <= vk <= 105:
+                            return str(vk - 96)
+                        # Letters A(65)..Z(90)
+                        if 65 <= vk <= 90:
+                            return chr(vk).lower()
+                    except Exception:
+                        pass
+                # Arrow keys
+                if key in (keyboard.Key.up, keyboard.Key.down, keyboard.Key.left, keyboard.Key.right):
+                    if key == keyboard.Key.up:
+                        return 'up'
+                    if key == keyboard.Key.down:
+                        return 'down'
+                    if key == keyboard.Key.left:
+                        return 'left'
+                    if key == keyboard.Key.right:
+                        return 'right'
+                # Paging and navigation keys
+                if key in (keyboard.Key.page_up, keyboard.Key.page_down, keyboard.Key.home, keyboard.Key.end):
+                    if key == keyboard.Key.page_up:
+                        return 'pageup'
+                    if key == keyboard.Key.page_down:
+                        return 'pagedown'
+                    if key == keyboard.Key.home:
+                        return 'home'
+                    if key == keyboard.Key.end:
+                        return 'end'
                 # Special keys (shift variants)
                 if key in (keyboard.Key.shift, keyboard.Key.shift_l, keyboard.Key.shift_r):
                     return 'shift'
@@ -266,6 +346,11 @@ class InterviewHelperApp:
             # Add and evaluate combos
             if tok not in self._pressed_keys:
                 self._pressed_keys.add(tok)
+            # Debug: show current pressed set
+            try:
+                print(f"[hotkey] on_press: {tok}; pressed={sorted(list(self._pressed_keys))}")
+            except Exception:
+                pass
             self._evaluate_combos()
 
         def on_release(key):
@@ -277,6 +362,10 @@ class InterviewHelperApp:
             # If any fired combo includes this released key, allow it to fire again next time
             # We simply clear all fired flags when any involved key is released to simplify
             self._fired_combos.clear()
+            try:
+                print(f"[hotkey] on_release: {tok}; pressed={sorted(list(self._pressed_keys))}")
+            except Exception:
+                pass
 
         self.listener = keyboard.Listener(on_press=on_press, on_release=on_release)
         self.listener.start()
@@ -303,6 +392,101 @@ class InterviewHelperApp:
                 self.bridge.listen_toggle_requested.emit()
             except Exception:
                 pass
+        if self._combo_copy.issubset(pressed) and 'copy' not in self._fired_combos:
+            self._fired_combos.add('copy')
+            try:
+                self.bridge.copy_requested.emit()
+            except Exception:
+                pass
+        if self._combo_speaker.issubset(pressed) and 'speaker' not in self._fired_combos:
+            self._fired_combos.add('speaker')
+            try:
+                self.bridge.select_speaker_requested.emit()
+            except Exception:
+                pass
+        if self._combo_mic.issubset(pressed) and 'mic' not in self._fired_combos:
+            self._fired_combos.add('mic')
+            try:
+                self.bridge.select_mic_requested.emit()
+            except Exception:
+                pass
+        # Movement handling
+        if self._combo_move_up.issubset(pressed) and 'move_up' not in self._fired_combos:
+            self._fired_combos.add('move_up')
+            try:
+                print("[hotkey] move up")
+                self._nudge_overlay(0, -40)
+            except Exception:
+                pass
+        if self._combo_move_down.issubset(pressed) and 'move_down' not in self._fired_combos:
+            self._fired_combos.add('move_down')
+            try:
+                print("[hotkey] move down")
+                self._nudge_overlay(0, 40)
+            except Exception:
+                pass
+        if self._combo_move_left.issubset(pressed) and 'move_left' not in self._fired_combos:
+            self._fired_combos.add('move_left')
+            try:
+                print("[hotkey] move left")
+                self._nudge_overlay(-40, 0)
+            except Exception:
+                pass
+        if self._combo_move_right.issubset(pressed) and 'move_right' not in self._fired_combos:
+            self._fired_combos.add('move_right')
+            try:
+                print("[hotkey] move right")
+                self._nudge_overlay(40, 0)
+            except Exception:
+                pass
+        if self._combo_clear.issubset(pressed) and 'clear' not in self._fired_combos:
+            self._fired_combos.add('clear')
+            try:
+                self.bridge.clear_requested.emit()
+            except Exception:
+                pass
+        if self._combo_close.issubset(pressed) and 'close' not in self._fired_combos:
+            self._fired_combos.add('close')
+            try:
+                print("[hotkey] matched: close app")
+                self.bridge.close_app_requested.emit()
+            except Exception:
+                pass
+        # View/size actions
+        if self._combo_expand.issubset(pressed) and 'expand' not in self._fired_combos:
+            self._fired_combos.add('expand')
+            try:
+                print("[hotkey] toggle expand")
+                self.overlay.toggle_expand()
+            except Exception:
+                pass
+        # Removed zoom/page/top/bottom shortcuts per request
+        # Line scroll
+        if self._combo_scroll_up.issubset(pressed) and 'scroll_up' not in self._fired_combos:
+            self._fired_combos.add('scroll_up')
+            try:
+                print("[hotkey] scroll up (line)")
+                self.overlay.scroll_response_lines(-40)
+            except Exception:
+                pass
+        if self._combo_scroll_down.issubset(pressed) and 'scroll_down' not in self._fired_combos:
+            self._fired_combos.add('scroll_down')
+            try:
+                print("[hotkey] scroll down (line)")
+                self.overlay.scroll_response_lines(+40)
+            except Exception:
+                pass
+        # History selection via digits 0..9
+        for digit, idx in self._combo_digits.items():
+            if frozenset(['shift', 'z', digit]).issubset(pressed):
+                flag = f'hist-{idx}'
+                if flag not in self._fired_combos:
+                    self._fired_combos.add(flag)
+                    try:
+                        print(f"[hotkey] matched: history {idx+1}")
+                        self.bridge.history_select_requested.emit(idx)
+                    except Exception:
+                        pass
     
     def capture_and_analyze(self):
         """Capture screen and send to AI for analysis"""
@@ -316,21 +500,18 @@ class InterviewHelperApp:
     
     def _show_overlay_and_start_capture(self):
         """Show overlay and start capture - runs on main thread"""
-        # Temporarily hide overlay to avoid self-capture regardless of OS
         was_visible = self.overlay.isVisible()
         self._overlay_prev_visible = was_visible
         if was_visible:
             self.overlay.hide()
-        # Update status text even if hidden
+
         self.overlay.set_status("Capturing...")
         self.overlay.set_response("Processing... Please wait...")
-        
-        # Avoid starting another capture if one is already running
+
         if self.capture_thread and self.capture_thread.isRunning():
             print("Capture already in progress. Please wait...")
             return
 
-        # Create capture thread and start it
         self.capture_thread = CaptureThread(
             self.screen_capture,
             self.ai_handler
@@ -339,18 +520,19 @@ class InterviewHelperApp:
         self.capture_thread.error_occurred.connect(self.on_capture_error)
         self.capture_thread.finished.connect(self.cleanup_capture_thread)
         self.capture_thread.start()
-        
-        # Do NOT restore visibility here; wait for capture to complete to avoid self-capture
 
     def cleanup_capture_thread(self):
         """Cleanup capture thread resources"""
         if self.capture_thread:
             self.capture_thread.deleteLater()
             self.capture_thread = None
+
     def on_capture_complete(self, response, image_path, timestamp):
         """Handle successful capture and analysis"""
         print("Analysis complete!")
         self._complete_capture_process(response, image_path, timestamp)
+        # Restore overlay if it was hidden for capture
+        self._restore_overlay_visibility_if_needed()
 
     def _complete_capture_process(self, response, image_path, timestamp):
         """Complete capture process on main thread - handles file I/O and UI updates"""
@@ -392,14 +574,83 @@ class InterviewHelperApp:
         self.overlay.update_history(history)
 
     def toggle_listening(self):
-        """Programmatically toggle the Listen button like a user click."""
+        """Programmatically toggle listening without UI button."""
         try:
-            # Flip the check state and invoke the same slot hook
-            currently = self.overlay.listen_btn.isChecked()
-            self.overlay.listen_btn.setChecked(not currently)
-            self.overlay.toggle_listen(not currently)
+            self._listening_active = not self._listening_active
+            print(f"[hotkey] toggle listening -> {self._listening_active}")
+            self.overlay.toggle_listen(self._listening_active)
         except Exception as e:
             print(f"Failed to toggle listening: {e}")
+
+    # --- Hotkey handlers ---
+    def on_copy_requested(self):
+        """Copy the current response text to clipboard."""
+        try:
+            self.overlay.copy_response()
+        except Exception as e:
+            print(f"Copy failed: {e}")
+
+    def on_select_speaker(self):
+        """Select 'Speaker' (via hotkey)."""
+        try:
+            self._current_source = 'speaker'
+            self.overlay.set_status("Source: Speaker (hotkey)")
+            if hasattr(self.audio_handler, 'set_default_source'):
+                try:
+                    self.audio_handler.set_default_source('speaker')
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"Failed to select speaker: {e}")
+
+    def on_select_mic(self):
+        """Select 'Mic' (via hotkey)."""
+        try:
+            self._current_source = 'mic'
+            self.overlay.set_status("Source: Mic (hotkey)")
+            if hasattr(self.audio_handler, 'set_default_source'):
+                try:
+                    self.audio_handler.set_default_source('mic')
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"Failed to select mic: {e}")
+
+    def on_history_hotkey(self, index: int):
+        """Load history item by hotkey (0..9)."""
+        try:
+            history = self.history_manager.get_history() or []
+            if 0 <= index < len(history):
+                entry = history[index]
+                self.overlay.set_response(entry.get('response', ''))
+                ts = entry.get('timestamp', '')
+                self.overlay.set_status(f"Loaded history {index+1}: {ts[:16]}")
+                print(f"[hotkey] loaded history {index+1}")
+            else:
+                self.overlay.set_status(f"No history at {index+1}")
+                print(f"[hotkey] no history at {index+1}")
+        except Exception as e:
+            print(f"History hotkey failed: {e}")
+
+    def _nudge_overlay(self, dx: int, dy: int):
+        """Move overlay by a small delta without allowing it off-screen."""
+        try:
+            cur = self.overlay.pos()
+            new_x = cur.x() + dx
+            new_y = cur.y() + dy
+            screen = QApplication.primaryScreen().availableGeometry()
+            new_x = max(screen.left(), min(new_x, screen.right() - self.overlay.width()))
+            new_y = max(screen.top(), min(new_y, screen.bottom() - self.overlay.height()))
+            self.overlay.move(new_x, new_y)
+        except Exception as e:
+            print(f"Nudge failed: {e}")
+
+    def on_clear_requested(self):
+        """Clear the response text area."""
+        try:
+            self.overlay.clear_response()
+        except Exception as e:
+            print(f"Clear failed: {e}")
 
     def on_history_selected(self, index):
         """Handle history item selection"""
@@ -440,59 +691,19 @@ class InterviewHelperApp:
     def run(self):
         """Run the application"""
         return self.app.exec_()
+
+
 class SignalBridge(QObject):
     """Bridges non-Qt threads (like pynput) to the Qt main thread using signals."""
     capture_requested = pyqtSignal()
     toggle_requested = pyqtSignal()
     listen_toggle_requested = pyqtSignal()
-
-    
-    # --- Application methods (returned to InterviewHelperApp) ---
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
-    
+    copy_requested = pyqtSignal()
+    select_speaker_requested = pyqtSignal()
+    select_mic_requested = pyqtSignal()
+    clear_requested = pyqtSignal()
+    close_app_requested = pyqtSignal()
+    history_select_requested = pyqtSignal(int)
 
 
 def main():

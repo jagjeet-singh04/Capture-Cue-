@@ -90,6 +90,8 @@ Focus on being helpful, professional, and actionable. Structure your response cl
     # Set via env HIDE_FROM_SCREEN_SHARE=true/false
 
     EXCLUDE_FROM_SCREEN_SHARE = _get_bool.__func__('HIDE_FROM_SCREEN_SHARE', True)
+    # Control whether the overlay hides itself during screen capture to avoid self-capture
+    HIDE_OVERLAY_DURING_CAPTURE = _get_bool.__func__('HIDE_OVERLAY_DURING_CAPTURE', True)
 
     # Audio configuration
     DEFAULT_AUDIO_SOURCE = os.getenv('AUDIO_SOURCE', 'speaker').strip().lower()  # 'speaker' or 'mic'
