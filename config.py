@@ -19,20 +19,54 @@ class Config:
     # Optional secondary key for automatic failover when the primary hits quota or errors
     GEMINI_API_KEY_2 = os.getenv('GEMINI_API_KEY_2', os.getenv('gemini_api_key_2', ''))
     # Allow overriding model from environment for speed/latency tuning
-    GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.0-flash-exp')
+    GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
     # Generation config
-    GEN_MAX_TOKENS = int(os.getenv('GEN_MAX_TOKENS', '512'))  # lower = faster
+    # Set to 0 to avoid setting a global cap (lets per-call config decide or model default)
+    GEN_MAX_TOKENS = int(os.getenv('GEN_MAX_TOKENS', '0'))
     GEN_TEMPERATURE = float(os.getenv('GEN_TEMPERATURE', '0.4'))
     GEN_TOP_P = float(os.getenv('GEN_TOP_P', '0.9'))
+
+    # Per-mode behavior: capture (image) prioritizes accuracy, audio prioritizes speed
+    # Capture/Image accuracy settings
+    CAPTURE_FOCUS_ACCURACY = _get_bool.__func__('CAPTURE_FOCUS_ACCURACY', True)
+    # Set to 0 for unlimited (do not set a per-call cap; model default max applies)
+    CAPTURE_MAX_TOKENS = int(os.getenv('CAPTURE_MAX_TOKENS', '0'))
+    CAPTURE_TEMPERATURE = float(os.getenv('CAPTURE_TEMPERATURE', '0.2'))
+    CAPTURE_TOP_P = float(os.getenv('CAPTURE_TOP_P', '0.9'))
+    # Self-consistency: number of samples to vote on (1 = disabled)
+    CAPTURE_SELF_CONSIST_SAMPLES = int(os.getenv('CAPTURE_SELF_CONSIST_SAMPLES', '1'))
+    # Optional second pass verification
+    CAPTURE_ENABLE_SELF_CHECK = _get_bool.__func__('CAPTURE_ENABLE_SELF_CHECK', False)
+
+    # Audio speed settings
+    AUDIO_FOCUS_SPEED = _get_bool.__func__('AUDIO_FOCUS_SPEED', True)
+    AUDIO_MAX_TOKENS = int(os.getenv('AUDIO_MAX_TOKENS', '1024'))
+    AUDIO_TEMPERATURE = float(os.getenv('AUDIO_TEMPERATURE', '0.5'))
+    AUDIO_TOP_P = float(os.getenv('AUDIO_TOP_P', '0.9'))
+    AUDIO_STREAMING_ENABLED = _get_bool.__func__('AUDIO_STREAMING_ENABLED', True)
+    # Trim the transcript passed to the LLM for speed; set 0 to disable trimming
+    AUDIO_TRANSCRIPT_MAX_CHARS = int(os.getenv('AUDIO_TRANSCRIPT_MAX_CHARS', '1200'))
+    # Ambient noise adjustment for STT: enable and duration (seconds). Keeping this off avoids extra latency.
+    AUDIO_NOISE_ADJUST_ENABLED = _get_bool.__func__('AUDIO_NOISE_ADJUST_ENABLED', False)
+    AUDIO_AMBIENT_NOISE_DURATION = float(os.getenv('AUDIO_AMBIENT_NOISE_DURATION', '0.10'))
+    
+    # Image analysis mode: when true, send only the image by default (no prompt),
+    # then fall back to a minimal prompt if the result is empty.
+    IMAGE_ONLY_MODE = _get_bool.__func__('IMAGE_ONLY_MODE', False)
+    IMAGE_ANALYSIS_PROMPT = os.getenv('IMAGE_ANALYSIS_PROMPT', 'Describe the image and answer any question shown, focusing on the final answer first then concise reasoning.')
+
+    # Automatic continuation when responses look truncated
+    AUTO_CONTINUE_ENABLED = _get_bool.__func__('AUTO_CONTINUE_ENABLED', True)
+    AUTO_CONTINUE_MAX_ROUNDS = int(os.getenv('AUTO_CONTINUE_MAX_ROUNDS', '2'))
     
     # Shortcut Configuration (override with .env if desired)
     # New defaults:
     # - Toggle/show overlay: Shift+Z+X
     # - Capture/search:     Shift+Z+C
     # - Toggle listen:      Shift+Z+L
-    CAPTURE_SHORTCUT = os.getenv('CAPTURE_SHORTCUT', '<shift>+z+c')
-    TOGGLE_OVERLAY_SHORTCUT = os.getenv('TOGGLE_OVERLAY_SHORTCUT', '<shift>+z+x')
-    LISTEN_SHORTCUT = os.getenv('LISTEN_SHORTCUT', '<shift>+z+l')
+    CAPTURE_SHORTCUT = os.getenv('CAPTURE_SHORTCUT', '<alt>+<shift>+z+c')
+    TOGGLE_OVERLAY_SHORTCUT = os.getenv('TOGGLE_OVERLAY_SHORTCUT', '<alt>+<shift>+z+x')
+    LISTEN_SHORTCUT = os.getenv('LISTEN_SHORTCUT', '<alt>+<shift>+z+l')
     
     # UI Configuration
     OVERLAY_OPACITY = 0.80  # Semi-transparent overlay (0.0 to 1.0)
@@ -92,12 +126,7 @@ Your role is to act as a mentor and generate clear, natural, and helpful respons
 -----------------------------
 🎯 YOUR OBJECTIVES
 -----------------------------
-1. **Identify the type of question** being asked:
-   - Technical / Conceptual
-   - Coding / Algorithmic
-   - Behavioral / HR
-   - System Design
-   - General Discussion
+
 
 2. **Generate the ideal human-like response:**
    - For *Technical / Conceptual*: Provide a clear, natural explanation in a conversational tone (avoid robotic or textbook phrasing).
@@ -112,19 +141,11 @@ Your role is to act as a mentor and generate clear, natural, and helpful respons
        - Give a high-level architecture overview.
        - Explain design choices, components, and trade-offs in simple terms.
 
-3. **Enhance the candidate’s delivery:**
-   - Suggest improvements to make answers sound more confident, structured, and concise.
-   - Include communication tips (tone, phrasing, real-life examples).
-
-4. **Summarize Key Learnings:**
-   - Briefly highlight what went well and what can be improved.
 
 -----------------------------
 🧩 RESPONSE STRUCTURE
 -----------------------------
 Always structure your response in the following format:
-
-🧠 **Question Type:** [Technical / Coding / Behavioral / System Design / General]
 
 💬 **Ideal Human Response:**  
 [Write a clear, human-like answer as if spoken naturally in an interview.]

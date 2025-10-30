@@ -430,9 +430,12 @@ class AudioHandler:
                     print(f"Low audio RMS detected: {rms:.2f}")
 
                 with sr.AudioFile(temp_file.name) as source:
-                    # Adjust for ambient noise (helps thresholding on quiet clips)
+                    # Optional ambient noise adjustment (adds latency); disabled by default
                     try:
-                        recognizer.adjust_for_ambient_noise(source, duration=0.5)
+                        if getattr(Config, 'AUDIO_NOISE_ADJUST_ENABLED', False):
+                            dur = float(getattr(Config, 'AUDIO_AMBIENT_NOISE_DURATION', 0.10) or 0.0)
+                            if dur > 0.0:
+                                recognizer.adjust_for_ambient_noise(source, duration=dur)
                     except Exception:
                         pass
                     audio_data = recognizer.record(source)
